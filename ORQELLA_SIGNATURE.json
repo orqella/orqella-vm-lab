@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "algorithm": "ed25519",
+  "public_key": "7e96fd727aee79537a879ce702242d9e09b995509a2c5dbbf45d24fd9f46687d",
+  "fingerprint": "ed25519:acd7de00766db66e8c0e53b3e9831935e71176818578e261c0fe20330247b0d2",
+  "digest": "bd824955b6552a761a82d54276b5dd5a71f7ea92d3e7f98aad2af7e0593ca023",
+  "signature": "8c4a7d0b685f6af94acaa17ed6d1319944a90f139cc184a39b584e58289dc971ffbd304a5ba72aa28cc67f818647b9eebde7d65ed9f00029fe66ff80adc38c03",
+  "created_at": "2026-12-06T22:36:36.215Z"
+}
