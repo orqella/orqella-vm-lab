@@ -33,7 +33,27 @@
     return `${url}${separator}__orqella_ws=${encodeURIComponent(token)}`;
   }
 
+  const frameLoads = new WeakMap();
+  function closeNestedFrame(frame) {
+    frameLoads.get(frame)?.abort();
+    frameLoads.delete(frame);
+    frame.removeAttribute("srcdoc");
+    frame.src = "about:blank";
+    frame.closest(".modal").hidden = true;
+  }
+
   function loadNestedFrame(frame, url) {
+    if (window.orqella.loadFrame) {
+      frameLoads.get(frame)?.abort();
+      const control = new AbortController();
+      frameLoads.set(frame, control);
+      window.orqella.loadFrame(frame, url, { signal: control.signal }).catch(() => {
+        if (control.signal.aborted) return;
+        frame.srcdoc = "<p>Could not load this view. Close it and try again.</p>";
+      });
+      return;
+    }
+    // Older protocol 1 hosts still use direct URLs or the inline bridge.
     const target = nestedFrameUrl(url);
     if (window.__ORQELLA_MODULE_INLINE && typeof window.__orqellaModuleBroker?.bundle === "function") {
       let bundlePath = target;
@@ -403,10 +423,10 @@
   $("askAi").onclick = () => { $("agentPanel").hidden = !$("agentPanel").hidden; if (!$("agentPanel").hidden) $("agentPrompt").focus(); };
   $("agentRun").onclick = runAgent;
   $("createForm").onsubmit = create;
-  $("consoleClose").onclick = () => { $("consoleModal").hidden = true; $("consoleFrame").removeAttribute("srcdoc"); $("consoleFrame").src = "about:blank"; };
-  $("terminalClose").onclick = () => { $("terminalModal").hidden = true; $("terminalFrame").removeAttribute("srcdoc"); $("terminalFrame").src = "about:blank"; };
+  $("consoleClose").onclick = () => closeNestedFrame($("consoleFrame"));
+  $("terminalClose").onclick = () => closeNestedFrame($("terminalFrame"));
   [["consoleModal", "consoleFrame"], ["terminalModal", "terminalFrame"]].forEach(([modal, frame]) => {
-    $(modal).onclick = (event) => { if (event.target === $(modal)) { $(modal).hidden = true; $(frame).removeAttribute("srcdoc"); $(frame).src = "about:blank"; } };
+    $(modal).onclick = event => { if (event.target === $(modal)) closeNestedFrame($(frame)); };
   });
   $("confirmCancel").onclick = () => resolveConfirm(false);
   $("confirmOk").onclick = () => resolveConfirm(true);

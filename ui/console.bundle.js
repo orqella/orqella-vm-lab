@@ -14216,7 +14216,8 @@ function connect() {
   screen.dataset.socketHost = host;
   const base = sourcePath.replace(/\/(?:ui\/)?console\.html$/, "/");
   const url = new URL(`${scheme}://${host}${base}ws/console?name=${encodeURIComponent(vm)}`);
-  if (wsToken) url.searchParams.set("__orqella_ws", wsToken);
+  const token = window.orqella?.context?.ws_token ?? wsToken;
+  if (token) url.searchParams.set("__orqella_ws", token);
   try {
     rfb = new RFB(screen, url.toString());
   } catch (err2) {
@@ -14546,4 +14547,5 @@ if (vm) {
   nameEl.textContent = vm;
   document.title = `${vm} \u2014 VM console`;
 }
-connect();
+if (window.orqella) window.orqella.ready(connect);
+else connect();

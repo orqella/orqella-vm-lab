@@ -30,20 +30,25 @@
   let ws;
   function setState(text, cls = "") { $("state").textContent = text; $("state").className = `state ${cls}`; }
   function send(data) { if (ws?.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data)); }
-  try {
-    const wsUrl = new URL(`${scheme}://${host}${base}ws/terminal?name=${encodeURIComponent(name)}`);
-    if (wsToken) wsUrl.searchParams.set("__orqella_ws", wsToken);
-    ws = new WebSocket(wsUrl.toString());
-    ws.binaryType = "arraybuffer";
-    ws.onopen = () => { setState("connected", "good"); entry.focus(); };
-    ws.onmessage = (event) => {
-      if (typeof event.data === "string") out.textContent += event.data.replace(ansi, "");
-      else out.textContent += new TextDecoder().decode(new Uint8Array(event.data)).replace(ansi, "");
-      out.scrollTop = out.scrollHeight;
-    };
-    ws.onerror = () => setState("connection error", "bad");
-    ws.onclose = () => setState("disconnected", "bad");
-  } catch (error) { setState(error.message, "bad"); }
+  function connect(context) {
+    try {
+      const wsUrl = new URL(`${scheme}://${host}${base}ws/terminal?name=${encodeURIComponent(name)}`);
+      const token = context?.ws_token ?? wsToken;
+      if (token) wsUrl.searchParams.set("__orqella_ws", token);
+      ws = new WebSocket(wsUrl.toString());
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () => { setState("connected", "good"); entry.focus(); };
+      ws.onmessage = (event) => {
+        if (typeof event.data === "string") out.textContent += event.data.replace(ansi, "");
+        else out.textContent += new TextDecoder().decode(new Uint8Array(event.data)).replace(ansi, "");
+        out.scrollTop = out.scrollHeight;
+      };
+      ws.onerror = () => setState("connection error", "bad");
+      ws.onclose = () => setState("disconnected", "bad");
+    } catch (error) { setState(error.message, "bad"); }
+  }
+  if (window.orqella) window.orqella.ready(connect);
+  else connect();
   entry.addEventListener("keydown", (event) => {
     if (event.key === "Enter") { event.preventDefault(); send("\r"); }
     else if (event.key === "Backspace") { event.preventDefault(); send("\x7f"); }

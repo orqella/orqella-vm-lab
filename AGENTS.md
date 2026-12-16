@@ -18,9 +18,10 @@ provides the module backend and WebSocket bridge.
   loopback; document any future alternative.
 - Do not default Windows passwords to a known value. Generate one when the
   caller omits it and show it once in the create job log.
-- The console and terminal are nested module frames. `ui/app.js` relays the
-  Orqella SDK messages for those two frames and appends `context.ws_token` as
-  `__orqella_ws` to their URLs. Keep that relay scoped to those frames.
+- The console and terminal are nested module frames. `ui/app.js` uses the
+  SDK's `loadFrame` and relays context only to those two frames. Wait for
+  context before connecting. Only older hosts need the `__orqella_ws` URL
+  fragment fallback. Cancel pending loads on close.
 - Use `ORQELLA_HOST_HOME` for host paths; `HOME` is the module home.
 - Load `/assets/theme.css` and `/assets/module.css` before module CSS; use theme
   tokens and core primitives.

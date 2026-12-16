@@ -201,7 +201,8 @@ function connect() {
   screen.dataset.socketHost = host;
   const base = sourcePath.replace(/\/(?:ui\/)?console\.html$/, "/");
   const url = new URL(`${scheme}://${host}${base}ws/console?name=${encodeURIComponent(vm)}`);
-  if (wsToken) url.searchParams.set("__orqella_ws", wsToken);
+  const token = window.orqella?.context?.ws_token ?? wsToken;
+  if (token) url.searchParams.set("__orqella_ws", token);
 
   try {
     rfb = new RFB(screen, url.toString());
@@ -532,4 +533,7 @@ if (vm) {
   nameEl.textContent = vm;
   document.title = `${vm} — VM console`;
 }
-connect();
+// A brokered srcdoc has no credential in its URL. Wait for VM Lab's
+// frame-scoped context before opening the socket.
+if (window.orqella) window.orqella.ready(connect);
+else connect();
