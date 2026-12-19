@@ -3,7 +3,7 @@
 
 import RFB from "./novnc/core/rfb.js";
 
-const CONSOLE_VERSION = "0.2.0";
+const CONSOLE_VERSION = "0.2.1";
 const source = (() => {
   try { return new URL(window.__ORQELLA_MODULE_URL || location.href, "http://module.invalid"); }
   catch (_) { return new URL("/", "http://module.invalid"); }

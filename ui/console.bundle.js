@@ -14030,7 +14030,7 @@ RFB.cursors = {
 };
 
 // ui/console.js
-var CONSOLE_VERSION = "0.2.0";
+var CONSOLE_VERSION = "0.2.1";
 var source = (() => {
   try {
     return new URL(window.__ORQELLA_MODULE_URL || location.href, "http://module.invalid");
