@@ -1095,12 +1095,22 @@ def start_vm(name, force_display=None):
     return {"ok": True, "name": name, "state": "running", "pid": process.pid}
 
 
-def make_key(name):
-    key = vm_dir(name) / "id_ed25519"
+HYBRID_SSH = "ssh-mldsa44-ed25519"
+
+
+def identity_path(name, algorithm):
+    # Never take a path or an arbitrary ssh-keygen argument from a recipe.
+    if algorithm not in ("ed25519", HYBRID_SSH):
+        raise ValueError("unsupported guest SSH key type")
+    return vm_dir(name) / ("id_mldsa44_ed25519" if algorithm == HYBRID_SSH else "id_ed25519")
+
+
+def make_key(name, algorithm="ed25519"):
+    key = identity_path(name, algorithm)
     if key.is_file():
         return key
     result = subprocess.run(
-        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"orqella-vm:{name}", "-f", str(key)],
+        ["ssh-keygen", "-q", "-t", algorithm, "-N", "", "-C", f"orqella-vm:{name}", "-f", str(key)],
         capture_output=True,
         text=True,
         env=sanitized_env(),
@@ -1454,6 +1464,18 @@ def prepare_disk(name, image, base_path, job_log):
 
 
 
+def ssh_identity(meta):
+    algorithm = meta.get("ssh_key_type", "ed25519")
+    options = ["-i", str(identity_path(str(meta["name"]), algorithm))]
+    if algorithm == HYBRID_SSH:
+        options += [
+            "-o", "KexAlgorithms=mlkem768x25519-sha256",
+            "-o", f"HostKeyAlgorithms={HYBRID_SSH}-cert,{HYBRID_SSH}",
+            "-o", f"PubkeyAcceptedAlgorithms={HYBRID_SSH}",
+        ]
+    return options
+
+
 def ssh_base(meta, tty=False):
     user = validate_guest_user(meta.get("guest_user"))
     if not user:
@@ -1461,8 +1483,7 @@ def ssh_base(meta, tty=False):
     directory = vm_dir(str(meta.get("name")))
     command = [
         shutil.which("ssh") or "ssh",
-        "-i",
-        str(directory / "id_ed25519"),
+        *ssh_identity(meta),
         "-p",
         str(meta.get("ssh_port")),
         "-o",
@@ -1568,7 +1589,8 @@ def create_vm(name, payload, job):
         except OSError:
             pass
         created_dir = True
-        key = make_key(name)
+        algorithm = image.get("ssh_key_type", "ed25519")
+        key = make_key(name, algorithm)
         prepare_disk(name, image, base_path, log)
         ssh_port = reserve_vm_port(None, 22000, name)
         vnc_port = reserve_vm_port(None, 5910, name)
@@ -1577,6 +1599,7 @@ def create_vm(name, payload, job):
             "image": image.get("id"),
             "image_name": image.get("name"),
             "image_spec": dict(image),
+            "ssh_key_type": algorithm,
             "os": image.get("os") or "linux",
             "arch": image.get("arch") or host_arch(),
             "kind": image.get("kind") or "disk",
@@ -1684,8 +1707,7 @@ def ssh_command(meta):
     directory = vm_dir(str(meta.get("name")))
     command = [
         "ssh",
-        "-i",
-        str(directory / "id_ed25519"),
+        *ssh_identity(meta),
         "-p",
         str(meta.get("ssh_port")),
         "-o",

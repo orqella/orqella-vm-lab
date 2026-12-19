@@ -207,6 +207,31 @@ class VmLabTests(unittest.TestCase):
         xml = server.vm_dir("unattend-test") / "unattend" / "autounattend.xml"
         self.assertEqual(xml.stat().st_mode & 0o777, 0o600)
 
+    def test_hybrid_guest_identity_and_seed(self) -> None:
+        name = "hybrid"
+        directory = server.VMS / name
+        directory.mkdir()
+        meta = {"name": name, "guest_user": "ubuntu", "ssh_port": 22000}
+        self.assertIn(str(directory / "id_ed25519"), server.ssh_base(meta))
+        with self.assertRaises(ValueError):
+            server.make_key(name, "../bad")
+        meta["ssh_key_type"] = server.HYBRID_SSH
+        for option in ("KexAlgorithms=mlkem768x25519-sha256",
+                       "PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519",
+                       str(directory / "id_mldsa44_ed25519")):
+            self.assertIn(option, server.ssh_base(meta))
+            self.assertIn(option, server.ssh_command(meta))
+        if not shutil.which("ssh") or server.HYBRID_SSH not in subprocess.check_output(
+            ["ssh", "-Q", "key"], text=True
+        ).splitlines():
+            self.skipTest("requires hybrid OpenSSH")
+        key = server.make_key(name, server.HYBRID_SSH)
+        server.write_seed(name, {}, key)
+        public = key.with_suffix(".pub").read_text().strip()
+        self.assertTrue(public.startswith(server.HYBRID_SSH + " "))
+        self.assertIn(public, (directory / "seed/user-data").read_text())
+        self.assertFalse((directory / "id_ed25519").exists())
+
     def test_ssh_command_targets_the_guest_user(self) -> None:
         name = "ssh-test"
         (server.VMS / name).mkdir()
