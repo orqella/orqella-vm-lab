@@ -212,7 +212,9 @@ class VmLabTests(unittest.TestCase):
         directory = server.VMS / name
         directory.mkdir()
         meta = {"name": name, "guest_user": "ubuntu", "ssh_port": 22000}
-        self.assertIn(str(directory / "id_ed25519"), server.ssh_base(meta))
+        self.assertIn(str(directory / "id_mldsa44_ed25519"), server.ssh_base(meta))
+        with self.assertRaises(ValueError):
+            server.ssh_base({**meta, "ssh_key_type": "ed25519"})
         with self.assertRaises(ValueError):
             server.make_key(name, "../bad")
         meta["ssh_key_type"] = server.HYBRID_SSH

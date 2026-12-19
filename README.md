@@ -47,11 +47,12 @@ A portable QEMU VM manager for Orqella.
   - Windows: QEMU for Windows with `qemu-system-x86_64.exe` and `qemu-img.exe`
     on `PATH`.
 - `ssh-keygen`; `ssh` is needed for the web terminal.
-  A custom image with a hybrid OpenSSH host key, compatible cloud-init and
-  sshd can set `"ssh_key_type": "ssh-mldsa44-ed25519"` in the recipe image
-  object. This requires hybrid host and user authentication and
-  `mlkem768x25519-sha256` on both ends. Existing guests and older stock
-  images keep their Ed25519 identities, host pins and OpenSSH KEX policy.
+  SSH requires `ssh-mldsa44-ed25519` host and user keys, hybrid CA
+  signatures for host certificates, and `mlkem768x25519-sha256` on both
+  ends. Use a compatible guest image and cloud-init. For existing VMs use
+  the console to provision a new authorized key and hybrid host key first;
+  verify its fingerprint before replacing a known_hosts entry. Stock images
+  without this OpenSSH support require the console until upgraded.
 - OVMF/edk2 for UEFI guests such as Windows 11.
 
 The module Settings tab can override the QEMU binary paths and default CPU,

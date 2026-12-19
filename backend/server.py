@@ -1100,12 +1100,12 @@ HYBRID_SSH = "ssh-mldsa44-ed25519"
 
 def identity_path(name, algorithm):
     # Never take a path or an arbitrary ssh-keygen argument from a recipe.
-    if algorithm not in ("ed25519", HYBRID_SSH):
+    if algorithm != HYBRID_SSH:
         raise ValueError("unsupported guest SSH key type")
-    return vm_dir(name) / ("id_mldsa44_ed25519" if algorithm == HYBRID_SSH else "id_ed25519")
+    return vm_dir(name) / "id_mldsa44_ed25519"
 
 
-def make_key(name, algorithm="ed25519"):
+def make_key(name, algorithm=HYBRID_SSH):
     key = identity_path(name, algorithm)
     if key.is_file():
         return key
@@ -1465,15 +1465,16 @@ def prepare_disk(name, image, base_path, job_log):
 
 
 def ssh_identity(meta):
-    algorithm = meta.get("ssh_key_type", "ed25519")
-    options = ["-i", str(identity_path(str(meta["name"]), algorithm))]
-    if algorithm == HYBRID_SSH:
-        options += [
-            "-o", "KexAlgorithms=mlkem768x25519-sha256",
-            "-o", f"HostKeyAlgorithms={HYBRID_SSH}-cert,{HYBRID_SSH}",
-            "-o", f"PubkeyAcceptedAlgorithms={HYBRID_SSH}",
-        ]
-    return options
+    algorithm = meta.get("ssh_key_type", HYBRID_SSH)
+    return [
+        "-i", str(identity_path(str(meta["name"]), algorithm)),
+        "-o", "KexAlgorithms=mlkem768x25519-sha256",
+        "-o", f"HostKeyAlgorithms={HYBRID_SSH}-cert,{HYBRID_SSH}",
+        "-o", f"CASignatureAlgorithms={HYBRID_SSH}",
+        "-o", f"PubkeyAcceptedAlgorithms={HYBRID_SSH}",
+        "-o", "PreferredAuthentications=publickey",
+        "-o", "ControlPath=none",
+    ]
 
 
 def ssh_base(meta, tty=False):
@@ -1589,7 +1590,7 @@ def create_vm(name, payload, job):
         except OSError:
             pass
         created_dir = True
-        algorithm = image.get("ssh_key_type", "ed25519")
+        algorithm = image.get("ssh_key_type", HYBRID_SSH)
         key = make_key(name, algorithm)
         prepare_disk(name, image, base_path, log)
         ssh_port = reserve_vm_port(None, 22000, name)
