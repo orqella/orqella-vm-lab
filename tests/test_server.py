@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 # server.py treats the current directory as the installed module root.
@@ -25,6 +26,7 @@ def has_qemu() -> bool:
 class VmLabTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(dir=_TEMP_ROOT.name))
+        server.DATA = self.root
         server.VMS = self.root / "vms"
         server.IMAGES = self.root / "images"
         server.RECIPES = self.root / "recipes"
@@ -40,8 +42,41 @@ class VmLabTests(unittest.TestCase):
     def test_catalog_exposes_platform_compatibility(self) -> None:
         view = {item["id"]: item for item in server.catalog_view()}
         self.assertTrue(view["ubuntu-24.04"]["host_compatible"])
+        self.assertEqual(view["macos"]["support"], "Experimental")
+        self.assertEqual(view["custom-disk"]["support"], "Manual")
+        self.assertIn("acceleration", view["ubuntu-24.04"])
+        self.assertGreaterEqual(server.capabilities()["free_disk_gb"], 0)
         if server.host_os() != "macos":
             self.assertFalse(view["macos"]["host_compatible"])
+
+    def test_cancel_during_download_cleans_partial_and_never_allocates_disk(self):
+        job = {"id": "demo", "status": "queued", "cancellable": True}
+        server.JOBS["demo"] = job
+        self.addCleanup(server.JOBS.pop, "demo")
+        response = mock.MagicMock()
+        response.headers = {"Content-Length": "16"}
+        def read(_):
+            server.cancel_setup("demo")
+            return b"first"
+        response.read.side_effect = read
+        with mock.patch.object(server.urllib.request, "urlopen") as fetch, \
+                mock.patch.object(server, "qemu_for", return_value="qemu"), \
+                mock.patch.object(server, "qemu_img", return_value="qemu-img"), \
+                mock.patch.object(server, "acceleration", return_value=["-accel", "tcg"]), \
+                mock.patch.object(server.shutil, "which", return_value="ssh-keygen"):
+            fetch.return_value.__enter__.return_value = response
+            server.run_create_job("demo", {"image": "ubuntu-24.04", "start": False}, job)
+        self.assertEqual(job["status"], "cancelled", job)
+        self.assertFalse(any(p.is_file() for p in server.IMAGES.rglob("*")))
+        self.assertFalse((server.VMS / "demo").exists())
+        with self.assertRaises(ValueError):
+            server.cancel_setup("demo")
+
+    def test_invalid_job_finishes_before_download(self):
+        job = {"status": "queued", "cancellable": True}
+        server.run_create_job("demo", {"image": "missing"}, job)
+        self.assertEqual(job["status"], "failed")
+        self.assertFalse(job["cancellable"])
 
     def test_invalid_vm_names_are_rejected(self) -> None:
         for name in ("", "../escape", ".hidden", "has space"):

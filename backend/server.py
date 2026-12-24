@@ -408,6 +408,16 @@ def acceleration(guest_arch):
     return ["-accel", "tcg"]
 
 
+def available_memory_mb():
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def capabilities():
     qemu = qemu_for(host_arch())
     img = qemu_img()
@@ -417,6 +427,8 @@ def capabilities():
     return {
         "platform": host_os(),
         "arch": host_arch(),
+        "available_memory_mb": available_memory_mb(),
+        "free_disk_gb": shutil.disk_usage(DATA).free // (1024 ** 3),
         "qemu": qemu,
         "qemu_img": img,
         "ssh": ssh,
@@ -454,6 +466,11 @@ def catalog_view():
     result = []
     for item in load_catalog():
         entry = dict(item)
+        arch = item.get("arch") or host_arch()
+        entry["acceleration"] = acceleration(arch)[1]
+        entry["has_qemu"] = bool(qemu_for(arch))
+        entry["support"] = ("Experimental" if item.get("os") == "macos" or arch != host_arch()
+                            else "Manual" if item.get("kind") in {"disk", "iso"} else "Automated")
         entry["available"] = not item.get("requires_path") or bool(item.get("path"))
         entry["host_compatible"] = not item.get("host_platform") or item.get("host_platform") == platform.system()
         if item.get("kind") == "cloud" and item.get("url") and item.get("file"):
@@ -721,7 +738,12 @@ def _is_loopback_host(host: str) -> bool:
     return (host or "").lower() in {"127.0.0.1", "localhost", "::1"}
 
 
-def image_source(item, job_log):
+class SetupCancelled(Exception):
+    pass
+
+
+def image_source(item, job_log, check_cancel=lambda: None):
+    check_cancel()
     sha256 = str(item.get("sha256") or "")
     path_value = str(item.get("path") or "").strip()
     if path_value:
@@ -796,9 +818,12 @@ def image_source(item, job_log):
                 total = int(response.headers.get("Content-Length") or 0)
                 if total > MAX_IMAGE_BYTES:
                     raise RuntimeError("image download is larger than the configured limit")
+                if total > shutil.disk_usage(target.parent).free:
+                    raise RuntimeError("not enough free disk for the image")
                 done = 0
                 digest = hashlib.sha256()
                 while True:
+                    check_cancel()
                     chunk = response.read(1024 * 1024)
                     if not chunk:
                         break
@@ -813,6 +838,7 @@ def image_source(item, job_log):
                     raise RuntimeError("image download ended early")
                 if sha256 and digest.hexdigest() != sha256.strip().lower():
                     raise RuntimeError("image checksum mismatch after download")
+            check_cancel()
             os.chmod(part, 0o600)
             os.replace(part, target)
             return target
@@ -1530,6 +1556,27 @@ def run_provision(meta, commands, log):
             raise RuntimeError(f"provision command failed: {command}")
 
 
+def run_create_job(name, payload, job):
+    # Validation can fail before create_vm has allocated a VM directory.
+    try:
+        create_vm(name, payload, job)
+    except Exception as exc:
+        with LOCK:
+            job.update(status="failed", error=str(exc), cancellable=False)
+    finally:
+        with LOCK:
+            job["cancellable"] = False
+
+
+def cancel_setup(job_id):
+    with LOCK:
+        job = JOBS.get(job_id)
+        if not job or not job.get("cancellable") or job["status"] not in ("queued", "running"):
+            raise ValueError("Setup has passed the download stage. Check VM status.")
+        job["cancel_requested"] = True
+    return {"requested": True}
+
+
 def create_vm(name, payload, job):
     if not NAME_RE.match(name or ""):
         raise ValueError("invalid VM name")
@@ -1579,10 +1626,26 @@ def create_vm(name, payload, job):
         with LOCK:
             job["log"] = (job.get("log", "") + str(line) + "\n")[-12000:]
 
+    def check_cancel():
+        if job.get("cancel_requested"):
+            raise SetupCancelled("Cancelled before disk creation.")
+
     created_dir = False
     started = False
     try:
-        base_path = image_source(image, log)
+        check_cancel()
+        arch = image.get("arch") or host_arch()
+        if not qemu_img() or not qemu_for(arch) or not shutil.which("ssh-keygen"):
+            raise RuntimeError(f"Check QEMU for {arch}, qemu-img and ssh-keygen before creating a VM.")
+        available = available_memory_mb()
+        if payload.get("start", True) and available is not None and memory > available:
+            raise RuntimeError(f"Only {available} MB memory available. Reduce guest memory or free memory.")
+        if acceleration(arch)[1] == "kvm" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
+            raise RuntimeError("KVM exists but this user cannot access it.")
+        base_path = image_source(image, log, check_cancel)
+        with LOCK:
+            check_cancel()
+            job["cancellable"] = False
         directory = vm_dir(name)
         directory.mkdir(parents=True, mode=0o700)
         try:
@@ -1652,6 +1715,10 @@ def create_vm(name, payload, job):
             job["status"] = "succeeded"
             job["vm"] = name
         log("VM ready.")
+    except SetupCancelled as exc:
+        with LOCK:
+            job["status"] = "cancelled"
+        log(str(exc))
     except Exception as exc:
         with LOCK:
             job["status"] = "failed"
@@ -1731,7 +1798,7 @@ def prune_jobs() -> None:
         finished = [
             job_id
             for job_id, job in JOBS.items()
-            if job.get("status") in {"succeeded", "failed"}
+            if job.get("status") in {"succeeded", "failed", "cancelled"}
         ]
         for job_id in finished[: max(0, len(JOBS) - MAX_JOBS)]:
             JOBS.pop(job_id, None)
@@ -1747,7 +1814,7 @@ def action_vm(name, action):
         return stop_vm(name, force=True)
     if action == "destroy":
         stop_vm(name, force=True)
-        shutil.rmtree(vm_dir(name), ignore_errors=True)
+        shutil.rmtree(vm_dir(name))
         release_vm_ports(name)
         return {"ok": True, "name": name, "state": "destroyed"}
     if action == "reset":
@@ -1892,12 +1959,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not NAME_RE.match(name):
                     raise ValueError("invalid VM name")
                 job_id = uuidlib.uuid4().hex
-                job = {"id": job_id, "status": "queued", "log": "", "name": name}
+                job = {"id": job_id, "status": "queued", "log": "", "name": name, "cancellable": True}
                 with LOCK:
+                    if any(other.get("name") == name and other["status"] in ("queued", "running") for other in JOBS.values()):
+                        raise ValueError("Setup for this name already in progress. Check the job.")
                     JOBS[job_id] = job
                 prune_jobs()
-                threading.Thread(target=create_vm, args=(name, payload, job), daemon=True).start()
+                threading.Thread(target=run_create_job, args=(name, payload, job), daemon=True).start()
                 return self.send_json(202, job)
+            if parsed.path == "/api/jobs/cancel":
+                return self.send_json(200, cancel_setup(str(payload.get("id") or "")))
             if parsed.path == "/api/vms/action":
                 name = str(payload.get("name") or "").strip()
                 action = str(payload.get("action") or "").strip()

@@ -6,6 +6,9 @@
   let recipes = [];
   let vms = [];
   let jobTimer = null;
+  let activeJob = "";
+  let submitting = false;
+  let pollVersion = 0;
   let agentTimer = null;
   const UI_VERSION = "0.2.1";
   const backend = (path, method = "GET", body) => window.orqella.call("backend.request", {
@@ -142,11 +145,11 @@
           : "Install QEMU/KVM and OVMF (edk2-ovmf), then reload this page.";
     }
     setStatus(`${status.platform || "host"} · ${status.arch || ""} · ${status.qemu ? "QEMU ready" : "QEMU missing"}${status.uefi ? " · UEFI" : ""}`, !status.ready);
-    $("createButton").disabled = !status.ready;
+    $("createButton").disabled = !status.ready || !!activeJob || submitting;
     const counts = status.counts || { total: vms.length, running: vms.filter((vm) => vm.running).length };
     $("summary").innerHTML = `<div class="stat"><b>${counts.total}</b><span>machines</span></div><div class="stat"><b>${counts.running}</b><span>running</span></div><div class="stat"><b>${vms.filter((vm) => vm.display === "gui").length}</b><span>desktop</span></div><div class="stat"><b>${vms.filter((vm) => vm.display === "headless").length}</b><span>headless</span></div>`;
     renderRecipes();
-    renderImages();
+    preflight();
     renderVms();
   }
 
@@ -176,10 +179,23 @@
     }
   }
 
+  function preflight() {
+    const recipe = recipeById($("vmRecipe").value);
+    const selected = images.find(i => i.id === (recipe ? recipe.image : $("vmImage").value));
+    const free = status.free_disk_gb;
+    const memory = status.available_memory_mb;
+    const warnings = [];
+    if (selected?.has_qemu === false) warnings.push(`Missing QEMU for ${selected.arch}.`);
+    if (!recipe && selected?.requires_path && !selected.path && !$("vmPath").value.trim()) warnings.push("Choose a local image path.");
+    if (memory != null && Number($("vmMemory").value) > memory) warnings.push("Reduce guest memory.");
+    if (free != null && free < (selected?.disk_gb || 1)) warnings.push("Check disk space before creating a growing disk.");
+    $("preflight").textContent = `${context.node?.name || "Host"} · ${selected?.support || "Custom recipe"} · Acceleration: ${selected?.acceleration || "check host"} · ${free ?? "unknown"} GiB free · ${memory ?? "unknown"} MB available. ${warnings.join(" ")}`;
+  }
+
   function renderImages() {
     const select = $("vmImage");
     const previous = select.value;
-    select.innerHTML = images.map((image) => `<option value="${esc(image.id)}" ${image.host_compatible === false ? "disabled" : ""}>${esc(image.name)}${image.host_compatible === false ? " (wrong host)" : ""}</option>`).join("");
+    select.innerHTML = images.map((image) => `<option value="${esc(image.id)}" ${image.host_compatible === false ? "disabled" : ""}>${esc(image.name)} · ${esc(image.support || "Check host")}${image.host_compatible === false ? " (wrong host)" : ""}</option>`).join("");
     if (images.some((image) => image.id === previous)) select.value = previous;
     const selected = images.find((image) => image.id === select.value);
     if (!$("vmRecipe").value) $("pathRow").hidden = !selected?.requires_path;
@@ -243,6 +259,7 @@
   }
 
   async function action(name, actionName, button) {
+    if (context.paused) return;
     if (actionName === "console") return openConsole(name);
     if (actionName === "terminal") return openTerminal(name);
     if (actionName === "ssh") {
@@ -254,11 +271,11 @@
       return;
     }
     if (actionName === "destroy") {
-      const ok = await confirmAction("Destroy VM", `Delete ${name} and its disk? This cannot be undone.`, "Destroy");
+      const ok = await confirmAction("Destroy VM", `Force stop and delete ${name}, its keys and its disk on ${context.node?.name || "this host"}? Cached images stay. This cannot be undone.`, "Destroy");
       if (!ok) return;
     }
     if (actionName === "reset") {
-      const ok = await confirmAction("Reset VM", `Reset ${name}? Its disk will be discarded.`, "Reset");
+      const ok = await confirmAction("Reset VM", `Force stop ${name} on ${context.node?.name || "this host"}, discard its disk and start again? Guest changes will be lost.`, "Reset");
       if (!ok) return;
     }
     const label = actionName === "force-stop" ? "Force stop" : actionName.charAt(0).toUpperCase() + actionName.slice(1);
@@ -274,7 +291,7 @@
       await load();
       setStatus(`${label} ${name} complete`);
     } catch (error) {
-      setStatus(error.message || `${label} failed`, true);
+      setStatus(`${label} ${name} unconfirmed. Refresh the VM list before trying again. ${error.message || ""}`, true);
     } finally {
       if (button?.isConnected) {
         button.disabled = false;
@@ -297,6 +314,7 @@
 
   async function create(event) {
     event.preventDefault();
+    if (activeJob || submitting || context.paused || !status.ready) return;
     const recipeId = $("vmRecipe").value;
     const image = images.find((entry) => entry.id === $("vmImage").value);
     if (!recipeId && !image) return;
@@ -314,42 +332,61 @@
       allow_lan_forwards: false,
       start: true,
     };
+    if (!recipeId && image.requires_path && !image.path && !path) {
+      $("vmPath").focus();
+      return;
+    }
+    submitting = true;
     $("createButton").disabled = true;
     $("createLog").hidden = false;
     $("createLog").textContent = "";
     $("createStatus").textContent = "Creating…";
     try {
       const job = await backend("/api/vms/create", "POST", body);
-      pollJob(job.id);
+      if (!job?.id) throw new Error("Missing setup receipt");
+      activeJob = job.id;
+      pollJob(activeJob);
     } catch (error) {
       $("createButton").disabled = false;
-      $("createStatus").textContent = error.message || "Could not create VM";
+      $("createStatus").textContent = `Setup unconfirmed. Refresh the VM list before retrying. ${error.message || ""}`;
+    } finally {
+      submitting = false;
     }
   }
 
   async function pollJob(id) {
     clearTimeout(jobTimer);
+    if (id !== activeJob || context.paused) return;
+    const version = ++pollVersion;
     try {
       const job = await backend(`/api/jobs/${encodeURIComponent(id)}`);
+      if (id !== activeJob || version !== pollVersion) return;
+      if (job.id !== id) throw new Error("Setup identity changed.");
+      $("checkJob").hidden = true;
+      $("cancelSetup").hidden = !job.cancellable || job.cancel_requested || !["queued","running"].includes(job.status);
       $("createLog").textContent = (job.log || "").slice(-8000);
       $("createLog").scrollTop = $("createLog").scrollHeight;
-      $("createStatus").textContent = `${job.status || "working"}…`;
+      $("createStatus").textContent = job.cancel_requested ? "Stopping after current read…" : `${job.status || "working"}…`;
       if (job.status === "succeeded") {
+        activeJob = "";
         $("createStatus").textContent = "VM created";
         $("createButton").disabled = !status.ready;
         $("createPanel").hidden = true;
         await load();
         return;
       }
-      if (job.status === "failed") {
+      if (job.status === "failed" || job.status === "cancelled") {
+        activeJob = "";
         $("createButton").disabled = !status.ready;
-        $("createStatus").textContent = job.error || "Create failed";
+        $("createStatus").textContent = job.status === "cancelled" ? "Cancelled before disk creation. You can start again." : job.error || "Create failed";
         return;
       }
       jobTimer = setTimeout(() => pollJob(id), 1000);
     } catch (error) {
-      $("createButton").disabled = !status.ready;
-      $("createStatus").textContent = error.message || "Could not poll create job";
+      if (id !== activeJob || version !== pollVersion) return;
+      $("checkJob").hidden = false;
+      $("cancelSetup").hidden = true;
+      $("createStatus").textContent = "Setup status unknown. Check setup or refresh the VM list; do not create another copy.";
     }
   }
 
@@ -417,8 +454,26 @@
 
   $("newToggle").onclick = () => { $("createPanel").hidden = !$("createPanel").hidden; if (!$("createPanel").hidden) $("vmName").focus(); };
   $("refresh").onclick = () => load();
-  $("vmImage").onchange = renderImages;
-  $("vmRecipe").onchange = applyRecipe;
+  $("vmImage").onchange = () => { renderImages(); preflight(); };
+  $("createForm").oninput = preflight;
+  $("checkJob").onclick = () => pollJob(activeJob);
+  $("cancelSetup").onclick = async () => {
+    if (!activeJob || context.paused) return;
+    const id = activeJob;
+    const version = ++pollVersion;
+    clearTimeout(jobTimer);
+    $("cancelSetup").hidden = true;
+    try {
+      await backend("/api/jobs/cancel", "POST", { id });
+      if (version !== pollVersion) return;
+      $("createStatus").textContent = "Cancellation requested. Waiting for the current read…";
+    } catch {
+      if (version !== pollVersion) return;
+      $("createStatus").textContent = "Cancellation unconfirmed. Check setup.";
+    }
+    pollJob(id);
+  };
+  $("vmRecipe").onchange = () => { applyRecipe(); preflight(); };
   $("vmUnattend").onchange = () => { $("passwordRow").hidden = !$("vmUnattend").checked; };
   $("askAi").onclick = () => { $("agentPanel").hidden = !$("agentPanel").hidden; if (!$("agentPanel").hidden) $("agentPrompt").focus(); };
   $("agentRun").onclick = runAgent;
@@ -439,7 +494,14 @@
     context = ctx;
     initAllNestedFrames();
     window.orqella.onContext((next) => {
+      const paused = context.paused;
       context = next || context;
+      if (context.paused) {
+        pollVersion++;
+        resolveConfirm(false);
+        if (activeJob) $("createStatus").textContent = "Paused. Setup may continue on the host.";
+      }
+      if (paused && !context.paused && activeJob) pollJob(activeJob);
       initAllNestedFrames();
     });
     load();

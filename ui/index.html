@@ -5,6 +5,7 @@
     <div><p class="eyebrow">Machines</p><h1>VM Lab</h1><p class="sub" id="platform">Checking QEMU…</p></div>
     <div class="head-actions"><button class="ghost" id="refresh" type="button">Refresh</button><button id="newToggle" type="button">New VM</button><button id="askAi" type="button">Ask AI</button></div>
   </header>
+  <p class="hint">Stop keeps the guest disk. Force stop can lose unsaved work. Reset replaces the disk. Destroy removes the VM, its keys and disk. Cached base images stay on this computer.</p>
   <section class="setup" id="setup" hidden><div class="setup-head"><b>QEMU is not ready</b><span id="setupMissing"></span></div><p id="setupHelp"></p></section>
   <section class="create" id="createPanel" hidden>
     <form id="createForm">
@@ -18,9 +19,10 @@
         <label id="pathRow" hidden>Image / ISO path<input id="vmPath" placeholder="/path/to/image.iso" autocomplete="off"></label>
       </div>
       <p class="hint" id="imageHint"></p>
+      <p class="hint" id="preflight"></p>
       <label class="check-line" id="unattendRow" hidden><input id="vmUnattend" type="checkbox"> Unattended Windows install <span class="muted">local account <b>orqella</b> / generated password</span></label>
       <label id="passwordRow" hidden>Windows password<input id="vmPassword" type="password" autocomplete="new-password" placeholder="Generated if blank"></label>
-      <div class="actions"><button id="createButton" type="submit">Create VM</button><span id="createStatus"></span></div>
+      <div class="actions"><button id="createButton" type="submit">Create VM</button><button type="button" id="cancelSetup" hidden>Cancel download</button><button type="button" id="checkJob" hidden>Check setup</button><span id="createStatus" role="status"></span></div>
       <pre id="createLog" hidden></pre>
     </form>
   </section>
