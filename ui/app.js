@@ -10,7 +10,7 @@
   let submitting = false;
   let pollVersion = 0;
   let agentTimer = null;
-  const UI_VERSION = "0.2.1";
+  const UI_VERSION = "0.2.2";
   const backend = (path, method = "GET", body) => window.orqella.call("backend.request", {
     method,
     path,
